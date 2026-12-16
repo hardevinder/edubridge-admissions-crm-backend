@@ -43,21 +43,41 @@ function isManager(req) {
     return MANAGEMENT.includes(req.user.role);
 }
 
-function scope(req) {
-    const where = {
-        institution_id: req.institutionId
-    };
+// Visibility rules live in lib/scope.js (counsellor: assigned; executive:
+// created or field-owned; field manager: own team).
+const {
+    leadScope: scope,
+    assertTeamMember
+} = require('../lib/scope');
 
-    if (req.user.role === 'COUNSELLOR') {
-        where.assigned_to = req.user.id;
-    }
+const { audit } = require('../services/auditService');
 
-    if (req.user.role === 'FIELD_EXECUTIVE') {
-        where.created_by = req.user.id;
-    }
 
-    return where;
+function normalizedPhone(value) {
+    const digits = String(value || '').replace(/\D/g, '');
+    return digits ? digits.slice(-10) : null;
 }
+
+// Possible duplicates inside the institution by normalized phone or email.
+async function findDuplicates(institutionId, { phone, alternate_phone, email }, excludeId, transaction) {
+    const phones = [phone, alternate_phone].map(normalizedPhone).filter(p => p && p.length >= 7);
+    const or = [];
+    if (phones.length) or.push({ phone_normalized: { [Op.in]: phones } });
+    if (email) or.push({ email: String(email).trim().toLowerCase() });
+    if (!or.length) return [];
+
+    return Lead.findAll({
+        where: {
+            institution_id: institutionId,
+            [Op.or]: or,
+            ...(excludeId ? { id: { [Op.ne]: excludeId } } : {})
+        },
+        attributes: ['id', 'full_name', 'phone', 'email', 'status', 'created_by', 'assigned_to', 'createdAt'],
+        limit: 5,
+        transaction
+    });
+}
+exports.findDuplicates = findDuplicates;
 
 const includes = [
     { model: Program, as: 'program', attributes: ['id', 'name', 'code'] },
@@ -75,7 +95,8 @@ const handle = fn => async (req, res, next) => {
         if ([400, 403, 404, 409].includes(error.status)) {
             return res.status(error.status).json({
                 success: false,
-                message: error.message
+                message: error.message,
+                ...(error.duplicates ? { code: 'DUPLICATE_LEAD', duplicates: error.duplicates } : {})
             });
         }
 
@@ -218,8 +239,30 @@ exports.list = handle(async (req, res) => {
         where.priority = priority;
     }
 
-    if (assigned_to && isManager(req)) {
+    if (assigned_to && (isManager(req) || req.user.role === 'FIELD_MANAGER')) {
         where.assigned_to = Number(assigned_to);
+    }
+
+    if (req.query.executive_id && ['FIELD_MANAGER', ...MANAGEMENT].includes(req.user.role)) {
+        const executiveId = Number(req.query.executive_id);
+        where[Op.and] = [
+            ...(where[Op.and] || []),
+            { [Op.or]: [{ created_by: executiveId }, { field_owner_id: executiveId }] }
+        ];
+    }
+
+    if (req.query.followup === 'overdue') {
+        where.next_followup_at = { [Op.lt]: new Date() };
+    } else if (req.query.followup === 'today') {
+        const start = new Date(); start.setHours(0, 0, 0, 0);
+        const end = new Date(start.getTime() + 86400000);
+        where.next_followup_at = { [Op.gte]: start, [Op.lt]: end };
+    }
+
+    if (req.query.updated_since) {
+        const since = new Date(req.query.updated_since);
+        if (Number.isNaN(since.getTime())) fail('Invalid updated_since');
+        where.updatedAt = { [Op.gt]: since };
     }
 
     if (program_id) where.program_id = Number(program_id);
@@ -235,10 +278,22 @@ exports.list = handle(async (req, res) => {
         ];
     }
 
+    const SORTABLE = {
+        created_at: 'createdAt', updated_at: 'updatedAt', full_name: 'full_name',
+        next_followup_at: 'next_followup_at', status: 'status', priority: 'priority'
+    };
+    let order = [['createdAt', 'DESC']];
+    if (typeof req.query.sort === 'string' && req.query.sort) {
+        const desc = req.query.sort.startsWith('-');
+        const key = SORTABLE[req.query.sort.replace(/^-/, '')];
+        if (key) order = [[key, desc ? 'DESC' : 'ASC'], ['id', 'DESC']];
+    }
+
     const result = await Lead.findAndCountAll({
         where,
         include: includes,
-        order: [['createdAt', 'DESC']],
+        distinct: true,
+        order,
         limit,
         offset: (page - 1) * limit
     });
@@ -261,10 +316,62 @@ exports.create = handle(async (req, res) => {
     const body = req.body || {};
     const institutionId = req.institutionId;
 
+    const clientUuid = text(body.client_uuid, 64);
+
+    // Offline/mobile replay: the same client_uuid returns the original lead.
+    if (clientUuid) {
+        const existing = await Lead.findOne({
+            where: { institution_id: institutionId, client_uuid: clientUuid, created_by: req.user.id }
+        });
+        if (existing) {
+            return res.status(200).json({
+                success: true,
+                message: 'Lead already recorded',
+                replayed: true,
+                email_status: 'NOT_REQUESTED',
+                data: existing
+            });
+        }
+    }
+
     const result = await sequelize.transaction(async transaction => {
 
         const fullName = text(body.full_name, 150, true);
         const phone = text(body.phone, 30, true);
+
+        if (!/^\+?[0-9\s()-]{7,20}$/.test(phone)) fail('Invalid mobile number');
+
+        const email = text(body.email, 190);
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('Invalid email address');
+
+        if (body.allow_duplicate !== true) {
+            const duplicates = await findDuplicates(institutionId, {
+                phone, alternate_phone: body.alternate_phone, email
+            }, null, transaction);
+
+            if (duplicates.length) {
+                const error = new Error('Possible duplicate enquiry found');
+                error.status = 409;
+                error.duplicates = duplicates.map(d => ({ id: d.id, full_name: d.full_name, status: d.status }));
+                throw error;
+            }
+        }
+
+        let fieldOwner = null;
+        if (req.user.role === 'FIELD_EXECUTIVE') fieldOwner = req.user.id;
+        if (req.user.role === 'FIELD_MANAGER' && body.field_owner_id != null) {
+            await assertTeamMember(req.user, body.field_owner_id);
+            fieldOwner = Number(body.field_owner_id);
+        }
+
+        let customFields = null;
+        if (body.custom_fields != null) {
+            if (typeof body.custom_fields !== 'object' || Array.isArray(body.custom_fields) ||
+                JSON.stringify(body.custom_fields).length > 4000) {
+                fail('Invalid custom fields');
+            }
+            customFields = body.custom_fields;
+        }
 
         const session = await validRef(
             AcademicSession,
@@ -347,6 +454,13 @@ exports.create = handle(async (req, res) => {
             previous_school: text(body.previous_school, 200),
             qualification: text(body.qualification, 100),
             remarks: text(body.remarks, 5000),
+            mother_name: text(body.mother_name, 150),
+            district: text(body.district, 100),
+            address: text(body.address, 1000),
+            custom_fields: customFields,
+            field_owner_id: fieldOwner,
+            client_uuid: clientUuid,
+            next_followup_at: parseDate(body.next_followup_at),
             priority,
             status: 'NEW'
         }, { transaction });
@@ -361,6 +475,10 @@ exports.create = handle(async (req, res) => {
         }, { transaction });
 
         return lead;
+    });
+
+    audit(req, 'lead.create', 'lead', result.id, {
+        duplicate_override: body.allow_duplicate === true
     });
 
     let emailStatus = 'NOT_REQUESTED';
@@ -439,7 +557,8 @@ exports.updateDetails = handle(async (req, res) => {
     const fields = {
         full_name: 150, phone: 30, alternate_phone: 30,
         email: 190, parent_name: 150, city: 100, state: 100,
-        previous_school: 200, qualification: 100
+        previous_school: 200, qualification: 100,
+        mother_name: 150, district: 100, address: 1000, remarks: 5000
     };
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
@@ -491,6 +610,49 @@ exports.updateDetails = handle(async (req, res) => {
     res.json({ success: true, message: 'Enquiry details updated', data: result });
 });
 
+// RE-ASSIGN FIELD OWNER (Field Manager / management)
+exports.assignFieldOwner = handle(async (req, res) => {
+    const executiveId = Number((req.body || {}).field_owner_id);
+    if (!Number.isSafeInteger(executiveId) || executiveId < 1) fail('Field executive required');
+
+    if (req.user.role === 'FIELD_MANAGER') {
+        await assertTeamMember(req.user, executiveId);
+    } else {
+        const executive = await User.findOne({
+            where: { id: executiveId, institution_id: req.institutionId, is_active: true },
+            include: [{ model: Role, as: 'role', where: { code: 'FIELD_EXECUTIVE' } }]
+        });
+        if (!executive) fail('Invalid field executive');
+    }
+
+    const previous = await sequelize.transaction(async transaction => {
+        const lead = await findLead(req, transaction);
+        const before = lead.field_owner_id;
+        await lead.update({ field_owner_id: executiveId }, { transaction });
+        await LeadStatusHistory.create({
+            institution_id: req.institutionId,
+            lead_id: lead.id,
+            changed_by: req.user.id,
+            previous_status: lead.status,
+            new_status: lead.status,
+            remarks: 'Field executive re-assigned'
+        }, { transaction });
+        return before;
+    });
+
+    audit(req, 'lead.reassign_field_owner', 'lead', req.params.id, { from: previous, to: executiveId });
+
+    require('../services/notificationService').notify(executiveId, {
+        institution_id: req.institutionId,
+        type: 'LEAD_ASSIGNED',
+        title: 'New enquiry assigned to you',
+        body: 'A field manager assigned an enquiry to you.',
+        data: { lead_id: Number(req.params.id) }
+    }).catch(() => {});
+
+    res.json({ success: true, message: 'Field executive assigned successfully' });
+});
+
 // ASSIGN COUNSELLOR
 exports.assign = handle(async (req, res) => {
 
@@ -512,6 +674,8 @@ exports.assign = handle(async (req, res) => {
             assigned_to: counsellor.id
         }, { transaction });
     });
+
+    audit(req, 'lead.assign_counsellor', 'lead', req.params.id, { to: Number(assigned_to) });
 
     res.json({
         success: true,
@@ -560,6 +724,8 @@ exports.updateStatus = handle(async (req, res) => {
             remarks: text(remarks, 5000)
         }, { transaction });
     });
+
+    audit(req, 'lead.status', 'lead', req.params.id, { status });
 
     res.json({
         success: true,

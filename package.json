@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
     "start": "node server.js",
     "dev": "nodemon server.js",
     "db:init": "node seeders/initDatabase.js",
@@ -14,7 +14,11 @@
     "db:campaign-demo": "node seeders/emailCampaignDemoSeeder.js",
     "db:target-demo": "node seeders/admissionTargetDemoSeeder.js",
     "db:outreach-demo": "node seeders/outreachDemoSeeder.js",
-    "db:marketing-demo": "node seeders/marketingDemoSeeder.js"
+    "db:marketing-demo": "node seeders/marketingDemoSeeder.js",
+    "migrate": "node migrations/runner.js up",
+    "migrate:down": "node migrations/runner.js down",
+    "migrate:status": "node migrations/runner.js status",
+    "smartscan:benchmark": "node scripts/smartscan-benchmark.js"
   },
   "keywords": [],
   "author": "",
@@ -23,19 +27,26 @@
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
+    "csv-parse": "^7.0.3",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.5",
     "express-validator": "^7.3.2",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
     "mysql2": "^3.24.6",
     "nodemailer": "^10.6.1",
     "openai": "^7.63.0",
+    "pdf-lib": "^1.17.1",
     "qrcode": "^1.5.4",
-    "sequelize": "^6.37.8"
+    "read-excel-file": "^9.3.28",
+    "sequelize": "^6.37.8",
+    "sharp": "^0.35.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "nodemon": "^3.1.14"
+    "nodemon": "^3.1.14",
+    "supertest": "^7.3.2"
   }
 }

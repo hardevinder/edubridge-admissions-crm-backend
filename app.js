@@ -9,6 +9,12 @@ const authRoutes = require('./routes/authRoutes');
 
 const app = express();
 
+// Behind a reverse proxy set TRUST_PROXY (e.g. 1) so rate limits use the client IP.
+if (process.env.TRUST_PROXY) {
+    app.set('trust proxy', Number.isNaN(Number(process.env.TRUST_PROXY)) ? process.env.TRUST_PROXY : Number(process.env.TRUST_PROXY));
+}
+
+app.disable('x-powered-by');
 app.use(helmet());
 
 app.use(cors({
@@ -17,7 +23,20 @@ app.use(cors({
 }));
 
 app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.urlencoded({ extended: true, limit: '256kb' }));
+
+// Global API rate limit (per IP). Internal sync replays are exempt because
+// the outer /api/sync/push request was already counted.
+const { rateLimit } = require('express-rate-limit');
+const internalRequest = require('./lib/internalRequest');
+app.use('/api', rateLimit({
+    windowMs: 60 * 1000,
+    limit: Number(process.env.API_RATE_LIMIT_PER_MIN || 600),
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: req => internalRequest.isInternal(req),
+    message: { success: false, message: 'Too many requests. Please slow down.' }
+}));
 
 app.get('/', (req, res) => {
     res.json({
@@ -63,6 +82,19 @@ app.use('/api/admission-targets', require('./routes/admissionTargetRoutes'));
 app.use('/api/ai-advisor', require('./routes/aiAdvisorRoutes'));
 app.use('/api/email-campaigns', require('./routes/emailCampaignRoutes'));
 
+// Mobile, SmartScan and AI platform (additive; see API_DOCUMENTATION.md)
+const platformRoutes = require('./routes/platformRoutes');
+app.use('/api/field', platformRoutes.field);
+app.use('/api/expenses', platformRoutes.expenses);
+app.use('/api/field-targets', platformRoutes.targets);
+app.use('/api/smartscan', platformRoutes.smartscan);
+app.use('/api/voice', platformRoutes.voice);
+app.use('/api/notifications', platformRoutes.notifications);
+app.use('/api/documents', platformRoutes.documents);
+app.use('/api/sync', platformRoutes.sync);
+app.use('/api/ai-admin', platformRoutes.aiAdminRouter);
+app.use('/api/insights', platformRoutes.insights);
+
 app.use((req, res) => {
     res.status(404).json({
         success: false,
@@ -71,15 +103,24 @@ app.use((req, res) => {
 });
 
 app.use((err, req, res, next) => {
-    console.error(err.message);
+    if (res.headersSent) return next(err);
 
-    const status = err.status === 400 ? 400 : 500;
+    // Body parser errors carry a 4xx status (e.g. 400 invalid JSON, 413 too large).
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+
+    if (status === 500) {
+        // Log the message only: request bodies may contain student data.
+        console.error(`[${req.method} ${req.originalUrl.split('?')[0]}]`, err.message);
+    }
 
     res.status(status).json({
         success: false,
-        message: status === 400
-            ? 'Invalid request'
-            : 'Internal server error'
+        message: status === 413
+            ? 'Request too large'
+            : status < 500
+                ? (err.expose && err.message ? err.message : 'Invalid request')
+                : 'Internal server error',
+        ...(err.code && status < 500 ? { code: err.code } : {})
     });
 });
 

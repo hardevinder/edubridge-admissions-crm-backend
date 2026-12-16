@@ -17,3 +17,5 @@ backups/
 *.pem
 *.key
 *.backup
+storage/
+coverage/

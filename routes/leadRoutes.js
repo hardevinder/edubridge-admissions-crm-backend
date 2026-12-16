@@ -15,12 +15,17 @@ const management = ['DIRECTOR', 'ADMISSION_HEAD'];
 const leadUsers = [
     ...management,
     'COUNSELLOR',
+    'FIELD_MANAGER',
     'FIELD_EXECUTIVE'
 ];
 
+// Field roles may work enquiries within their own scope (lib/scope.js).
+// Admission decisions (ADMITTED) still require management in the controller.
 const followupUsers = [
     ...management,
-    'COUNSELLOR'
+    'COUNSELLOR',
+    'FIELD_MANAGER',
+    'FIELD_EXECUTIVE'
 ];
 
 router.use(authenticate, requireInstitution);
@@ -57,8 +62,14 @@ router.patch(
 
 router.patch(
     '/:id/assign',
-    authorize(...management),
+    authorize(...management, 'FIELD_MANAGER'),
     controller.assign
+);
+
+router.patch(
+    '/:id/field-owner',
+    authorize(...management, 'FIELD_MANAGER'),
+    controller.assignFieldOwner
 );
 
 router.patch(
