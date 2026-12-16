@@ -299,13 +299,13 @@ exports.syncPush = handle(async (req, res) => {
         }
 
         const route = {
-            lead: ['POST', '/api/leads', { ...op.payload, client_uuid: op.op_id }],
+            lead: ['POST', '/api/leads', { ...op.payload, client_uuid: op.payload.client_uuid || op.op_id }],
             followup: ['POST', `/api/leads/${Number(op.target_id) || 0}/followups`, op.payload],
             lead_status: ['PATCH', `/api/leads/${Number(op.target_id) || 0}/status`, op.payload],
             lead_update: ['PATCH', `/api/leads/${Number(op.target_id) || 0}/details`, op.payload],
-            visit_checkin: ['POST', '/api/field/visits/check-in', { ...op.payload, client_uuid: op.op_id }],
+            visit_checkin: ['POST', '/api/field/visits/check-in', { ...op.payload, client_uuid: op.payload.client_uuid || op.op_id }],
             visit_checkout: ['POST', `/api/field/visits/${Number(op.target_id) || 0}/check-out`, op.payload],
-            expense: ['POST', '/api/expenses', { ...op.payload, client_uuid: op.op_id }]
+            expense: ['POST', '/api/expenses', { ...op.payload, client_uuid: op.payload.client_uuid || op.op_id }]
         }[op.entity];
 
         const result = await require('../lib/internalRequest')(app, req, route[0], route[1], route[2], op.op_id);

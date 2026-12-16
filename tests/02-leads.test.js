@@ -91,10 +91,21 @@ test('manager re-assigns field owner only within team', async () => {
     assert.equal(outside.status, 403);
     const execTry = await api(S.A.exec1).patch(`/api/leads/${lead.id}/field-owner`).send({ field_owner_id: S.A.exec1.id });
     assert.equal(execTry.status, 403);
-    const audit = await models.sequelize.query("SELECT COUNT(*) n FROM audit_logs WHERE action = 'lead.reassign_field_owner'", { type: 'SELECT' });
-    assert.ok(Number(audit[0].n) >= 1);
-    const note = await models.sequelize.query(`SELECT COUNT(*) n FROM notifications WHERE user_id = ${S.A.exec2.id} AND type = 'LEAD_ASSIGNED'`, { type: 'SELECT' });
-    assert.ok(Number(note[0].n) >= 1);
+    let audits = 0;
+    for (let i = 0; i < 20 && !audits; i++) {
+        const audit = await models.sequelize.query("SELECT COUNT(*) n FROM audit_logs WHERE action = 'lead.reassign_field_owner'", { type: 'SELECT' });
+        audits = Number(audit[0].n);
+        if (!audits) await new Promise(r => setTimeout(r, 50));
+    }
+    assert.ok(audits >= 1);
+    // Notifications are sent asynchronously after the response; allow a moment.
+    let notes = 0;
+    for (let i = 0; i < 20 && !notes; i++) {
+        const note = await models.sequelize.query(`SELECT COUNT(*) n FROM notifications WHERE user_id = ${S.A.exec2.id} AND type = 'LEAD_ASSIGNED'`, { type: 'SELECT' });
+        notes = Number(note[0].n);
+        if (!notes) await new Promise(r => setTimeout(r, 50));
+    }
+    assert.ok(notes >= 1);
 });
 
 test('manager can allocate a counsellor for a team enquiry', async () => {
@@ -110,4 +121,21 @@ test('list supports search, sort and follow-up filters', async () => {
     assert.equal(res.body.data[0].full_name, 'Zoya Searchable');
     const overdue = await api(S.A.exec1).get('/api/leads?followup=overdue');
     assert.ok(overdue.body.data.some(l => l.full_name === 'Zoya Searchable'));
+});
+
+test('field manager masters include counsellors for allocation; executives get none', async () => {
+    const fm = await api(S.A.manager).get('/api/masters');
+    assert.equal(fm.status, 200);
+    assert.ok(fm.body.data.counsellors.some(c => c.id === S.A.counsellor.id), JSON.stringify(fm.body.data.counsellors));
+    assert.ok(fm.body.data.programs.length > 0);
+    const fe = await api(S.A.exec1).get('/api/masters');
+    assert.equal(fe.body.data.counsellors.length, 0);
+    assert.ok(!fe.body.data.counsellors.some(c => c.id === S.B.counsellor.id));
+});
+
+test('lead detail includes the field owner', async () => {
+    const lead = await createLead(S.A.exec1, { full_name: 'Owner Synthetic', phone: '9811188001' });
+    const res = await api(S.A.manager).get(`/api/leads/${lead.id}`);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.fieldOwner.id, S.A.exec1.id);
 });

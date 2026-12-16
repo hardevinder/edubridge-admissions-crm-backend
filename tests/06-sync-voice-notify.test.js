@@ -134,3 +134,16 @@ test('lead attachments are encrypted, access-controlled, and served via signed U
     assert.equal(tampered.status, 403);
     void token;
 });
+
+test('sync push reuses the client_uuid of an online attempt that already succeeded', async () => {
+    const clientUuid = 'mobile-uuid-reuse-0001';
+    const online = await api(S.A.exec2).post('/api/leads').send({ full_name: 'Retry Synthetic', phone: '9822200077', academic_session_id: S.A.session.id, client_uuid: clientUuid });
+    assert.equal(online.status, 201, JSON.stringify(online.body));
+    // The phone lost the response and queued the same enquiry offline under a new op id.
+    const push = await api(S.A.exec2).post('/api/sync/push').send({ operations: [
+        { op_id: 'op-different-0001', entity: 'lead', payload: { full_name: 'Retry Synthetic', phone: '9822200077', academic_session_id: S.A.session.id, client_uuid: clientUuid } }
+    ] });
+    assert.equal(push.status, 200);
+    assert.equal(push.body.results[0].status, 'applied', JSON.stringify(push.body.results));
+    assert.equal(await models.Lead.count({ where: { phone: '9822200077' } }), 1);
+});

@@ -233,3 +233,18 @@ test('duplicate update requires manager + explicit confirmation', async () => {
     assert.equal(lead.district, 'Moga', 'empty field filled');
     assert.equal(lead.full_name, 'Existing Synthetic', 'existing values untouched');
 });
+
+test('"verify all" does not restore records the reviewer skipped', async () => {
+    const list = 'Student Name,Mobile\nSkip Synthetic,9811177001\nKeep Synthetic,9811177002\n';
+    const res = await api(S.A.manager).post('/api/smartscan/jobs').field('document_type', 'STUDENT_LIST')
+        .attach('files', Buffer.from(list), { filename: 'skip.csv', contentType: 'text/csv' });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const jobId = res.body.data.id;
+    const recs = (await api(S.A.manager).get(`/api/smartscan/jobs/${jobId}/records`)).body.data;
+    const skip = recs.find(r => r.data.student_name === 'Skip Synthetic');
+    assert.equal((await api(S.A.manager).patch(`/api/smartscan/jobs/${jobId}/records/${skip.id}`).send({ status: 'SKIPPED' })).status, 200);
+    assert.equal((await api(S.A.manager).patch(`/api/smartscan/jobs/${jobId}/records`).send({ all: true, status: 'VERIFIED' })).status, 200);
+    const after = (await api(S.A.manager).get(`/api/smartscan/jobs/${jobId}/records`)).body.data;
+    assert.equal(after.find(r => r.id === skip.id).status, 'SKIPPED');
+    assert.equal(after.find(r => r.data.student_name === 'Keep Synthetic').status, 'VERIFIED');
+});

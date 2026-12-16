@@ -434,6 +434,8 @@ exports.bulkUpdate = handle(async (req, res) => {
 
     const where = { job_id: job.id, status: { [Op.in]: ['PENDING', 'VERIFIED', 'SKIPPED', 'FAILED'] } };
     if (!body.all) where.id = { [Op.in]: body.record_ids };
+    // "Verify all" must not silently restore records the reviewer skipped.
+    else if (body.status === 'VERIFIED') where.status = 'PENDING';
     const rows = await ScanRecord.findAll({ where });
 
     let changed = 0;

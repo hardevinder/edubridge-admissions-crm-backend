@@ -85,7 +85,8 @@ const includes = [
     { model: AcademicSession, as: 'session', attributes: ['id', 'name'] },
     { model: LeadSource, as: 'source', attributes: ['id', 'name'] },
     { model: User, as: 'counsellor', attributes: ['id', 'name'] },
-    { model: User, as: 'creator', attributes: ['id', 'name'] }
+    { model: User, as: 'creator', attributes: ['id', 'name'] },
+    { model: User, as: 'fieldOwner', attributes: ['id', 'name'], required: false }
 ];
 
 const handle = fn => async (req, res, next) => {
