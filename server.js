@@ -15,12 +15,20 @@ async function start() {
 
         await sequelize.authenticate();
 
-        app.listen(PORT, '127.0.0.1', () => {
+        const pending = await require('./migrations/runner').pending(sequelize);
+        if (pending.length) {
+            throw new Error(`Database migrations pending (${pending.join(', ')}). Run: npm run migrate`);
+        }
+
+        app.listen(PORT, process.env.HOST || '127.0.0.1', () => {
             console.log('====================================');
             console.log('🚀 EduBridge Admissions CRM');
             console.log('✅ Database Connected');
             console.log(`✅ Server: http://localhost:${PORT}`);
             console.log('====================================');
+
+            require('./services/smartscan/worker').start();
+            require('./services/schedulerService').start();
         });
 
     } catch (error) {

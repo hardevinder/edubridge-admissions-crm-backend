@@ -68,7 +68,26 @@ const FieldVisit = sequelize.define('field_visits', {
     },
 
     next_visit_date: D.DATEONLY,
-    remarks: D.TEXT
+    remarks: D.TEXT,
+
+    // Added by migration 20261216002 (additive)
+    visit_status: {
+        type: D.ENUM('CHECKED_IN', 'COMPLETED'),
+        allowNull: false,
+        defaultValue: 'COMPLETED'
+    },
+    plan_id: D.INTEGER.UNSIGNED,
+    outreach_institution_id: D.INTEGER.UNSIGNED,
+    check_in_at: D.DATE,
+    check_in_lat: D.DECIMAL(10, 7),
+    check_in_lng: D.DECIMAL(10, 7),
+    check_in_accuracy_m: D.INTEGER.UNSIGNED,
+    check_out_at: D.DATE,
+    check_out_lat: D.DECIMAL(10, 7),
+    check_out_lng: D.DECIMAL(10, 7),
+    duration_minutes: D.INTEGER.UNSIGNED,
+    ai_summary: D.TEXT,
+    client_uuid: D.STRING(64)
 
 }, {
     indexes: [

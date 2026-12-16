@@ -159,8 +159,27 @@ const Lead = define('leads', {
     },
 
     next_followup_at: D.DATE,
-    last_contacted_at: D.DATE
+    last_contacted_at: D.DATE,
+
+    // Added by migration 20261216002 (all nullable, additive)
+    field_owner_id: D.INTEGER.UNSIGNED,
+    mother_name: D.STRING(150),
+    district: D.STRING(100),
+    address: D.TEXT,
+    custom_fields: D.JSON,
+    phone_normalized: D.STRING(15),
+    client_uuid: D.STRING(64),
+    scan_job_id: D.INTEGER.UNSIGNED,
+    scan_record_id: D.INTEGER.UNSIGNED
 }, {
+    hooks: {
+        beforeSave(lead) {
+            if (lead.changed('phone') || !lead.phone_normalized) {
+                const digits = String(lead.phone || '').replace(/\D/g, '');
+                lead.phone_normalized = digits ? digits.slice(-10) : null;
+            }
+        }
+    },
     indexes: [
         { fields: ['institution_id', 'status'] },
         { fields: ['institution_id', 'assigned_to'] },
@@ -230,6 +249,12 @@ relation(LeadSource, Lead, 'source_id', 'source');
 Lead.belongsTo(User, {
     foreignKey: 'assigned_to',
     as: 'counsellor',
+    onDelete: 'RESTRICT'
+});
+
+Lead.belongsTo(User, {
+    foreignKey: 'field_owner_id',
+    as: 'fieldOwner',
     onDelete: 'RESTRICT'
 });
 

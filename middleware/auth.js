@@ -71,7 +71,7 @@ exports.authenticate = async (req, res, next) => {
             branch_id: user.branch_id
         };
 
-        next();
+        return require('./idempotency')(req, res, next);
 
     } catch (error) {
         next(error);

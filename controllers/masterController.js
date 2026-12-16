@@ -1,3 +1,5 @@
+const { Op } = require('sequelize');
+
 const {
     Branch,
     Program,
@@ -21,12 +23,14 @@ exports.getMasters = async (req, res, next) => {
 
         const branchWhere = {
             ...where,
-            ...(!management ? { id: req.user.branch_id } : {})
+            // Users without a branch see institution-wide masters.
+            ...(!management && req.user.branch_id ? { id: req.user.branch_id } : {})
         };
 
         const programWhere = {
             ...where,
-            ...(!management ? { branch_id: req.user.branch_id } : {})
+            // Branch users see their branch's programs plus institution-wide ones.
+            ...(!management && req.user.branch_id ? { branch_id: { [Op.or]: [req.user.branch_id, null] } } : {})
         };
 
         const [
@@ -57,8 +61,9 @@ exports.getMasters = async (req, res, next) => {
                 order: [['name', 'ASC']]
             }),
 
-            management ? User.findAll({
-                where,
+            // Field managers allocate team enquiries to counsellors.
+            (management || req.user.role === 'FIELD_MANAGER') ? User.findAll({
+                where: management || !req.user.branch_id ? where : { ...where, branch_id: req.user.branch_id },
                 attributes: ['id', 'name', 'email', 'branch_id'],
                 include: [{
                     model: Role,
