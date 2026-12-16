@@ -248,3 +248,27 @@ test('"verify all" does not restore records the reviewer skipped', async () => {
     assert.equal(after.find(r => r.id === skip.id).status, 'SKIPPED');
     assert.equal(after.find(r => r.data.student_name === 'Keep Synthetic').status, 'VERIFIED');
 });
+
+test('bulk verify leaves records with unclear values for individual review', async () => {
+    const list = 'Student Name,Mobile\nClear Synthetic,9811188001\nHazy Synthetic,9811188002\n';
+    const res = await api(S.A.manager).post('/api/smartscan/jobs').field('document_type', 'STUDENT_LIST')
+        .attach('files', Buffer.from(list), { filename: 'hazy.csv', contentType: 'text/csv' });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const jobId = res.body.data.id;
+    const recs = (await api(S.A.manager).get(`/api/smartscan/jobs/${jobId}/records`)).body.data;
+    const hazy = recs.find(r => r.data.student_name === 'Hazy Synthetic');
+    await require('../models/platform').ScanRecord.update({ flags: { unclear: ['phone'], unreadable: [], missing: [] } }, { where: { id: hazy.id } });
+
+    const bulk = await api(S.A.manager).patch(`/api/smartscan/jobs/${jobId}/records`).send({ all: true, status: 'VERIFIED' });
+    assert.equal(bulk.status, 200);
+    assert.deepEqual(bulk.body.data.needs_review, [hazy.id]);
+    let after = (await api(S.A.manager).get(`/api/smartscan/jobs/${jobId}/records`)).body.data;
+    assert.equal(after.find(r => r.id === hazy.id).status, 'PENDING');
+    assert.equal(after.find(r => r.data.student_name === 'Clear Synthetic').status, 'VERIFIED');
+
+    // A reviewer who opens the record can verify it individually.
+    const one = await api(S.A.manager).patch(`/api/smartscan/jobs/${jobId}/records/${hazy.id}`).send({ status: 'VERIFIED' });
+    assert.equal(one.status, 200);
+    after = (await api(S.A.manager).get(`/api/smartscan/jobs/${jobId}/records`)).body.data;
+    assert.equal(after.find(r => r.id === hazy.id).status, 'VERIFIED');
+});

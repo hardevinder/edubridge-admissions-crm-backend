@@ -440,6 +440,7 @@ exports.bulkUpdate = handle(async (req, res) => {
 
     let changed = 0;
     const rejected = [];
+    const needsReview = [];
     await sequelize.transaction(async transaction => {
         for (const record of rows) {
             const updates = {};
@@ -453,8 +454,14 @@ exports.bulkUpdate = handle(async (req, res) => {
                 if (n) Object.assign(updates, { data, corrections: record.corrections + n, edited_by: req.user.id, edited_at: new Date() });
             }
             if (body.status) {
+                const unclearLeft = [...(record.flags?.unclear || []), ...(record.flags?.unreadable || [])]
+                    .filter(f => !(body.set && f in body.set));
                 if (body.status === 'VERIFIED' && !recordsSvc.validate(updates.data || record.data).valid) {
                     rejected.push(record.id);
+                } else if (body.status === 'VERIFIED' && unclearLeft.length) {
+                    // Values the AI could not read clearly must be checked one
+                    // record at a time, never verified in bulk.
+                    needsReview.push(record.id);
                 } else {
                     updates.status = body.status;
                 }
@@ -469,8 +476,8 @@ exports.bulkUpdate = handle(async (req, res) => {
 
     res.json({
         success: true,
-        message: `${changed} record(s) updated${rejected.length ? `, ${rejected.length} not verified because of errors` : ''}`,
-        data: { updated: changed, not_verified: rejected }
+        message: `${changed} record(s) updated${rejected.length ? `, ${rejected.length} not verified because of errors` : ''}${needsReview.length ? `, ${needsReview.length} with unclear values left for individual review` : ''}`,
+        data: { updated: changed, not_verified: rejected, needs_review: needsReview }
     });
 });
 
