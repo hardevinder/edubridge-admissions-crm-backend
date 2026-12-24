@@ -665,7 +665,19 @@ exports.planVisit = handle(async (req, res) => {
         OTHER: 'OTHER'
     };
 
-    const executive = await verifyExecutive(req, item.assigned_to);
+    // Executives only see institutions assigned to them, so their visits are
+    // always their own. Managers may send a visit to any field executive;
+    // without a choice it goes to the institution's assigned executive.
+    const executiveId =
+        req.user.role === 'FIELD_EXECUTIVE'
+            ? req.user.id
+            : (body.executive_id || item.assigned_to);
+
+    if (!executiveId) {
+        fail('Select field executive');
+    }
+
+    const executive = await verifyExecutive(req, executiveId);
 
     const plan = await Plan.create({
 

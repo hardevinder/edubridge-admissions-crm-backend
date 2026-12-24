@@ -127,3 +127,31 @@ test('legacy field dashboard and visit creation still work', async () => {
     assert.equal(legacy.body.data.visit_status, 'COMPLETED');
     void models;
 });
+
+test('plan visit from an institution: manager can choose the executive; executives always plan for themselves', async () => {
+    const tomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(Date.now() + 86400000));
+    const org = await api(S.A.manager).post('/api/outreach').send({
+        name: 'Synthetic Planning School', organization_type: 'SCHOOL', city: 'Ludhiana', assigned_to: S.A.exec1.id
+    });
+    assert.equal(org.status, 201, JSON.stringify(org.body));
+    const id = org.body.data.id;
+    const plan = (user, extra = {}) => api(user).post(`/api/outreach/${id}/plan-visit`).send({ activity_date: tomorrow, start_time: '10:00', ...extra });
+
+    const byDefault = await plan(S.A.manager);
+    assert.equal(byDefault.status, 201, JSON.stringify(byDefault.body));
+    assert.equal(byDefault.body.data.executive_id, S.A.exec1.id);
+
+    const chosen = await plan(S.A.manager, { executive_id: S.A.exec2.id });
+    assert.equal(chosen.status, 201);
+    assert.equal(chosen.body.data.executive_id, S.A.exec2.id);
+
+    const otherOrg = await plan(S.A.manager, { executive_id: S.B.exec1.id });
+    assert.equal(otherOrg.status, 400);
+
+    const notExecutive = await plan(S.A.manager, { executive_id: S.A.counsellor.id });
+    assert.equal(notExecutive.status, 400);
+
+    const own = await plan(S.A.exec1, { executive_id: S.A.exec2.id });
+    assert.equal(own.status, 201);
+    assert.equal(own.body.data.executive_id, S.A.exec1.id);
+});
